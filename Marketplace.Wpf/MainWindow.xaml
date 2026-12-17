@@ -1,0 +1,62 @@
+﻿<Window x:Class="Marketplace.Wpf.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Маркетплейс" Height="650" Width="1000" WindowStartupLocation="CenterScreen">
+    <Grid Margin="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <DockPanel Grid.Row="0" Margin="0,0,0,10">
+            <TextBlock Text="МАРКЕТПЛЕЙС" FontSize="20" FontWeight="Bold" VerticalAlignment="Center"/>
+            <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                <TextBlock x:Name="TxtUserStatus" Text="Вы вошли как: Гость" VerticalAlignment="Center" Margin="0,0,15,0" FontWeight="SemiBold"/>
+                <Button x:Name="BtnFavorites" Content="Избранное" Click="BtnFavorites_Click" Width="105" Height="30" Margin="0,0,5,0"/>
+                <Button x:Name="BtnCart" Content="Корзина" Click="BtnCart_Click" Width="100" Height="30" Margin="0,0,5,0"/>
+                <Button x:Name="BtnOrders" Content="Заказы" Click="BtnOrders_Click" Width="85" Height="30" Margin="0,0,5,0"/>
+                <Button x:Name="BtnAdmin" Content="Админка" Click="BtnAdmin_Click" Width="95" Height="30" Margin="0,0,10,0" Visibility="Collapsed" Background="#D32F2F" Foreground="White"/>
+                <Button x:Name="BtnLogin" Content="Войти" Click="BtnLogin_Click" Width="80" Height="30"/>
+            </StackPanel>
+        </DockPanel>
+
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,10">
+            <TextBox x:Name="TxtSearch" Width="250" Height="28" VerticalContentAlignment="Center" Margin="0,0,10,0"/>
+            <Button Content="Найти" Click="BtnSearch_Click" Width="80" Height="28" Margin="0,0,15,0"/>
+            <ComboBox x:Name="CmbCategories" Width="180" Height="28" DisplayMemberPath="Name" SelectedValuePath="Id" SelectionChanged="CmbCategories_SelectionChanged"/>
+        </StackPanel>
+
+        <ScrollViewer Grid.Row="2">
+            <ItemsControl x:Name="LstProducts">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Border BorderBrush="#CCCCCC" BorderThickness="1" CornerRadius="5" Margin="0,0,0,10" Padding="10" Background="#F9F9F9">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0">
+                                    <DockPanel>
+                                        <TextBlock Text="{Binding Name}" FontSize="16" FontWeight="Bold" Foreground="#333333"/>
+                                        <TextBlock Text="{Binding AverageRating, StringFormat='⭐ {0:F1}'}" Foreground="#F57C00" FontWeight="Bold" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                                    </DockPanel>
+                                    <TextBlock Text="{Binding Description}" Foreground="#666666" Margin="0,3,0,3"/>
+                                    <TextBlock Text="{Binding Price, StringFormat='Цена: {0:N0} руб.'}" FontSize="14" FontWeight="SemiBold" Foreground="#2E7D32"/>
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button Content="Отзывы" Tag="{Binding}" Click="BtnReviews_Click" Width="85" Height="32" Margin="0,0,5,0"/>
+                                    <Button Content="♡" Tag="{Binding Id}" Click="BtnAddFavorite_Click" Width="35" Height="32" Margin="0,0,5,0" Background="#FFEBEE" Foreground="#C62828" FontWeight="Bold"/>
+                                    <Button Content="В корзину" Tag="{Binding Id}" Click="BtnAddToCart_Click" Width="100" Height="32" Background="#1976D2" Foreground="White" FontWeight="Bold"/>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+    </Grid>
+</Window>
