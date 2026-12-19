@@ -3,9 +3,9 @@ using Marketplace.Api.Services;
 using Marketplace.Core;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
+using System.Security.Claims;
 using System.Text;
 using System.Text.Json.Serialization;
 
@@ -17,13 +17,9 @@ builder.Services.Configure<Microsoft.AspNetCore.Http.Json.JsonOptions>(options =
 });
 
 builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseInMemoryDatabase("MarketplaceDb"));
-// добавить nuget Microsoft.EntityFrameworkCore.SqlServer
-// поменять на подключение ниже
-// builder.Services.AddDbContext<AppDbContext>(options =>
-// options.UseSqlServer("Server=(localdb)\\mssqllocaldb;Database=MarketplaceDb;Trusted_Connection=True;TrustServerCertificate=True;"));
+    options.UseSqlServer(
+        builder.Configuration.GetConnectionString("DefaultConnection")));
 
-var jwtSecret = "MARKETPLACE_SUPER_SECRET_JWT_KEY_9999999!";
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
     {
@@ -33,16 +29,23 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidateAudience = false,
             ValidateLifetime = true,
             ValidateIssuerSigningKey = true,
-            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret))
+            IssuerSigningKey = new SymmetricSecurityKey(
+                Encoding.UTF8.GetBytes(builder.Configuration["Jwt:Key"]!))
         };
     });
 
 builder.Services.AddAuthorization();
 builder.Services.AddSingleton<JwtService>();
 builder.Services.AddEndpointsApiExplorer();
+
 builder.Services.AddSwaggerGen(c =>
 {
-    c.SwaggerDoc("v1", new OpenApiInfo { Title = "Marketplace API", Version = "v1" });
+    c.SwaggerDoc("v1", new OpenApiInfo
+    {
+        Title = "Marketplace API",
+        Version = "v1"
+    });
+
     c.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
     {
         Name = "Authorization",
@@ -51,34 +54,37 @@ builder.Services.AddSwaggerGen(c =>
         Scheme = "bearer",
         BearerFormat = "JWT"
     });
+
     c.AddSecurityRequirement(_ => new OpenApiSecurityRequirement
     {
-        { new OpenApiSecuritySchemeReference("Bearer"), new List<string>() }
+        {
+            new OpenApiSecuritySchemeReference("Bearer"),
+            new List<string>()
+        }
     });
 });
 
 var app = builder.Build();
 
-// инициализация админа и товаров
 using (var scope = app.Services.CreateScope())
 {
-    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    db.Database.EnsureCreated();
-    if (!db.Users.Any(u => u.Role == "Admin"))
+    try
     {
-        db.Users.Add(new User
-        {
-            Login = "admin",
-            PasswordHash = PasswordHasher.HashPassword("admin123"),
-            Role = "Admin",
-            FullName = "Главный Администратор"
-        });
-        db.Products.AddRange(
-            new Product { Name = "Беспроводные Наушники", Description = "Отличный звук", Price = 2500, StockQuantity = 10, CategoryId = 1 },
-            new Product { Name = "Футболка C# Developer", Description = "100% Хлопок", Price = 550, StockQuantity = 20, CategoryId = 2 },
-            new Product { Name = "Книга: Рефакторинг Фаулера", Description = "Классика программирования", Price = 1200, StockQuantity = 5, CategoryId = 3 }
-        );
-        db.SaveChanges();
+        Console.WriteLine("Database initialization started.");
+
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        await db.Database.EnsureCreatedAsync();
+        await DbSeeder.SeedAsync(db);
+
+        Console.WriteLine("Database initialization completed.");
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine("========== DATABASE STARTUP ERROR ==========");
+        Console.WriteLine(ex.ToString());
+        Console.WriteLine("============================================");
+        throw;
     }
 }
 
@@ -87,255 +93,747 @@ app.UseSwaggerUI();
 app.UseAuthentication();
 app.UseAuthorization();
 
-app.MapPost("/api/auth/register", async (AppDbContext db, RegisterDto dto) =>
-{
-    if (await db.Users.AnyAsync(u => u.Login == dto.Login))
-        return Results.BadRequest("Пользователь с таким логином уже существует");
+app.MapGet("/", () => Results.Redirect("/swagger"));
 
-    var user = new User
+// Авторизация и регистрация.
+
+app.MapPost("/api/auth/register", async (
+    AppDbContext db,
+    RegisterDto dto) =>
+{
+    var login = dto.Login?.Trim() ?? string.Empty;
+
+    if (login.Length < 3)
+        return Results.BadRequest("Логин должен содержать не менее 3 символов.");
+
+    if (string.IsNullOrWhiteSpace(dto.Password) || dto.Password.Length < 6)
+        return Results.BadRequest("Пароль должен содержать не менее 6 символов.");
+
+    if (dto.Password != dto.ConfirmPassword)
+        return Results.BadRequest("Пароли не совпадают.");
+
+    if (await db.Users.AnyAsync(x => x.Login == login))
+        return Results.BadRequest("Пользователь с таким логином уже существует.");
+
+    db.Users.Add(new User
     {
-        Login = dto.Login,
+        Login = login,
         PasswordHash = PasswordHasher.HashPassword(dto.Password),
-        FullName = dto.FullName,
         Role = "User"
-    };
-    db.Users.Add(user);
+    });
+
     await db.SaveChangesAsync();
-    return Results.Ok("Успешная регистрация");
+    return Results.Ok("Регистрация выполнена успешно.");
 });
 
-app.MapPost("/api/auth/login", async (AppDbContext db, JwtService jwt, LoginDto dto) =>
+app.MapPost("/api/auth/login", async (
+    AppDbContext db,
+    JwtService jwt,
+    LoginDto dto) =>
 {
-    var user = await db.Users.FirstOrDefaultAsync(u => u.Login == dto.Login);
-    if (user == null || !PasswordHasher.VerifyPassword(dto.Password, user.PasswordHash))
+    var login = dto.Login?.Trim() ?? string.Empty;
+    var user = await db.Users.FirstOrDefaultAsync(x => x.Login == login);
+
+    if (user == null ||
+        !PasswordHasher.VerifyPassword(dto.Password, user.PasswordHash))
+    {
         return Results.Unauthorized();
+    }
 
-    var token = jwt.GenerateToken(user);
-    return Results.Ok(new AuthResponseDto(token, user.Role, user.Login, user.Id));
+    return Results.Ok(new AuthResponseDto(
+        jwt.GenerateToken(user),
+        user.Role,
+        user.Login,
+        user.Id));
 });
 
-app.MapGet("/api/products", async (AppDbContext db, string? search, int? categoryId, decimal? maxPrice) =>
+// Каталог доступен гостям.
+
+app.MapGet("/api/products", async (
+    AppDbContext db,
+    string? search,
+    int? categoryId,
+    decimal? minPrice,
+    decimal? maxPrice) =>
 {
-    var query = db.Products.Include(p => p.Category).Where(p => p.IsAvailable);
+    var query = db.Products
+        .Include(x => x.Category)
+        .AsNoTracking()
+        .AsQueryable();
 
     if (!string.IsNullOrWhiteSpace(search))
-        query = query.Where(p => p.Name.ToLower().Contains(search.ToLower()));
-    if (categoryId.HasValue)
-        query = query.Where(p => p.CategoryId == categoryId.Value);
-    if (maxPrice.HasValue)
-        query = query.Where(p => p.Price <= maxPrice.Value);
+    {
+        var value = search.Trim().ToLower();
+        query = query.Where(x => x.Name.ToLower().Contains(value));
+    }
 
-    return Results.Ok(await query.ToListAsync());
+    if (categoryId.HasValue && categoryId.Value > 0)
+        query = query.Where(x => x.CategoryId == categoryId.Value);
+
+    if (minPrice.HasValue)
+        query = query.Where(x => x.Price >= minPrice.Value);
+
+    if (maxPrice.HasValue)
+        query = query.Where(x => x.Price <= maxPrice.Value);
+
+    var products = await query.OrderBy(x => x.Name).ToListAsync();
+    return Results.Ok(await WithRatingsAsync(db, products));
 });
 
-app.MapGet("/api/categories", async (AppDbContext db) => Results.Ok(await db.Categories.ToListAsync()));
-app.MapGet("/api/pickuppoints", async (AppDbContext db) => Results.Ok(await db.PickupPoints.ToListAsync()));
-
-app.MapPost("/api/cart", async (AppDbContext db, HttpContext ctx, AddToCartDto dto) =>
+app.MapGet("/api/products/{id:int}", async (AppDbContext db, int id) =>
 {
-    int userId = int.Parse(ctx.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
-    var item = await db.CartItems.FirstOrDefaultAsync(c => c.UserId == userId && c.ProductId == dto.ProductId);
-    if (item != null)
-        item.Quantity += dto.Quantity;
-    else
-        db.CartItems.Add(new CartItem { UserId = userId, ProductId = dto.ProductId, Quantity = dto.Quantity });
+    var product = await db.Products
+        .Include(x => x.Category)
+        .AsNoTracking()
+        .FirstOrDefaultAsync(x => x.Id == id);
 
-    await db.SaveChangesAsync();
-    return Results.Ok();
-}).RequireAuthorization();
+    if (product == null)
+        return Results.NotFound();
+
+    var products = await WithRatingsAsync(db, new List<Product> { product });
+    return Results.Ok(products[0]);
+});
+
+app.MapGet("/api/categories", async (AppDbContext db) =>
+    Results.Ok(await db.Categories.OrderBy(x => x.Name).ToListAsync()));
+
+app.MapGet("/api/pickuppoints", async (AppDbContext db) =>
+    Results.Ok(await db.PickupPoints.OrderBy(x => x.Name).ToListAsync()));
+
+// Корзина.
 
 app.MapGet("/api/cart", async (AppDbContext db, HttpContext ctx) =>
 {
-    int userId = int.Parse(ctx.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
-    var cart = await db.CartItems.Include(c => c.Product).Where(c => c.UserId == userId).ToListAsync();
-    return Results.Ok(cart);
+    var userId = GetUserId(ctx.User);
+    var items = await db.CartItems
+        .Include(x => x.Product)
+        .Where(x => x.UserId == userId)
+        .AsNoTracking()
+        .ToListAsync();
+
+    return Results.Ok(items);
 }).RequireAuthorization();
 
-app.MapDelete("/api/cart/{id}", async (AppDbContext db, int id) =>
+app.MapPost("/api/cart", async (
+    AppDbContext db,
+    HttpContext ctx,
+    AddToCartDto dto) =>
 {
-    var item = await db.CartItems.FindAsync(id);
-    if (item != null) { db.CartItems.Remove(item); await db.SaveChangesAsync(); }
-    return Results.Ok();
-}).RequireAuthorization();
+    if (dto.Quantity <= 0)
+        return Results.BadRequest("Количество должно быть больше нуля.");
 
-app.MapPost("/api/orders", async (AppDbContext db, HttpContext ctx, CreateOrderDto dto) =>
-{
-    int userId = int.Parse(ctx.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
+    var userId = GetUserId(ctx.User);
+    var product = await db.Products.FindAsync(dto.ProductId);
 
-    List<CartItem> itemsToOrder;
-    if (dto.SingleProductId.HasValue)
+    if (product == null)
+        return Results.NotFound("Товар не найден.");
+
+    if (!product.IsAvailable || product.StockQuantity <= 0)
+        return Results.BadRequest("Товар недоступен для покупки.");
+
+    var item = await db.CartItems.FirstOrDefaultAsync(x =>
+        x.UserId == userId && x.ProductId == dto.ProductId);
+
+    var newQuantity = dto.Quantity + (item?.Quantity ?? 0);
+
+    if (newQuantity > product.StockQuantity)
+        return Results.BadRequest("В корзине не может быть больше товара, чем на складе.");
+
+    if (item == null)
     {
-        var product = await db.Products.FindAsync(dto.SingleProductId.Value);
-        if (product == null) return Results.NotFound("Товар не найден");
-        itemsToOrder = new List<CartItem> { new CartItem { ProductId = product.Id, Product = product, Quantity = 1 } };
+        db.CartItems.Add(new CartItem
+        {
+            UserId = userId,
+            ProductId = dto.ProductId,
+            Quantity = dto.Quantity
+        });
     }
     else
     {
-        itemsToOrder = await db.CartItems.Include(c => c.Product).Where(c => c.UserId == userId).ToListAsync();
-        if (!itemsToOrder.Any()) return Results.BadRequest("Корзина пуста");
+        item.Quantity = newQuantity;
     }
 
-    decimal totalSum = itemsToOrder.Sum(i => i.Product!.Price * i.Quantity);
+    await db.SaveChangesAsync();
+    return Results.Ok();
+}).RequireAuthorization();
 
-    if (dto.DeliveryType == "Courier" && totalSum <= 600)
-    {
-        return Results.BadRequest("Курьерская доставка доступна только для заказов на сумму более 600 рублей!");
-    }
+app.MapPatch("/api/cart/{id:int}", async (
+    AppDbContext db,
+    HttpContext ctx,
+    int id,
+    UpdateCartItemDto dto) =>
+{
+    if (dto.Quantity <= 0)
+        return Results.BadRequest("Количество должно быть больше нуля.");
 
-    // адрес доставки
-    string finalAddress = dto.DeliveryAddress ?? "";
-    if (dto.DeliveryType == "PickupPoint" && dto.PickupPointId.HasValue)
+    var userId = GetUserId(ctx.User);
+    var item = await db.CartItems
+        .Include(x => x.Product)
+        .FirstOrDefaultAsync(x => x.Id == id && x.UserId == userId);
+
+    if (item == null)
+        return Results.NotFound();
+
+    if (item.Product == null || !item.Product.IsAvailable)
+        return Results.BadRequest("Товар недоступен.");
+
+    if (dto.Quantity > item.Product.StockQuantity)
+        return Results.BadRequest("Недостаточно товара на складе.");
+
+    item.Quantity = dto.Quantity;
+    await db.SaveChangesAsync();
+    return Results.Ok();
+}).RequireAuthorization();
+
+app.MapDelete("/api/cart/{id:int}", async (
+    AppDbContext db,
+    HttpContext ctx,
+    int id) =>
+{
+    var userId = GetUserId(ctx.User);
+    var item = await db.CartItems
+        .FirstOrDefaultAsync(x => x.Id == id && x.UserId == userId);
+
+    if (item == null)
+        return Results.NotFound();
+
+    db.CartItems.Remove(item);
+    await db.SaveChangesAsync();
+    return Results.Ok();
+}).RequireAuthorization();
+
+// Избранное.
+
+app.MapGet("/api/favorites", async (AppDbContext db, HttpContext ctx) =>
+{
+    var userId = GetUserId(ctx.User);
+    var items = await db.Favorites
+        .Include(x => x.Product)
+        .Where(x => x.UserId == userId)
+        .AsNoTracking()
+        .ToListAsync();
+
+    return Results.Ok(items);
+}).RequireAuthorization();
+
+app.MapPost("/api/favorites/{productId:int}", async (
+    AppDbContext db,
+    HttpContext ctx,
+    int productId) =>
+{
+    if (!await db.Products.AnyAsync(x => x.Id == productId))
+        return Results.NotFound("Товар не найден.");
+
+    var userId = GetUserId(ctx.User);
+
+    if (!await db.Favorites.AnyAsync(x =>
+        x.UserId == userId && x.ProductId == productId))
     {
-        var point = await db.PickupPoints.FindAsync(dto.PickupPointId.Value);
-        if (point != null)
+        db.Favorites.Add(new Favorite
         {
-            finalAddress = $"ПВЗ: {point.Name} ({point.Address})";
+            UserId = userId,
+            ProductId = productId
+        });
+
+        await db.SaveChangesAsync();
+    }
+
+    return Results.Ok();
+}).RequireAuthorization();
+
+app.MapDelete("/api/favorites/{productId:int}", async (
+    AppDbContext db,
+    HttpContext ctx,
+    int productId) =>
+{
+    var userId = GetUserId(ctx.User);
+    var item = await db.Favorites.FirstOrDefaultAsync(x =>
+        x.UserId == userId && x.ProductId == productId);
+
+    if (item != null)
+    {
+        db.Favorites.Remove(item);
+        await db.SaveChangesAsync();
+    }
+
+    return Results.Ok();
+}).RequireAuthorization();
+
+// Оформление заказа.
+
+app.MapPost("/api/orders", async (
+    AppDbContext db,
+    HttpContext ctx,
+    CreateOrderDto dto) =>
+{
+    var userId = GetUserId(ctx.User);
+    await using var transaction = await db.Database.BeginTransactionAsync();
+
+    List<(Product Product, int Quantity)> lines;
+    List<CartItem> cartItems = new();
+
+    if (dto.SingleProductId.HasValue)
+    {
+        if (dto.SingleProductQuantity <= 0)
+            return Results.BadRequest("Некорректное количество товара.");
+
+        var product = await db.Products
+            .FindAsync(dto.SingleProductId.Value);
+
+        if (product == null)
+            return Results.NotFound("Товар не найден.");
+
+        lines = new List<(Product, int)>
+        {
+            (product, dto.SingleProductQuantity)
+        };
+    }
+    else
+    {
+        cartItems = await db.CartItems
+            .Include(x => x.Product)
+            .Where(x => x.UserId == userId)
+            .ToListAsync();
+
+        if (cartItems.Count == 0)
+            return Results.BadRequest("Корзина пуста.");
+
+        if (cartItems.Any(x => x.Product == null))
+            return Results.BadRequest("Корзина содержит несуществующий товар.");
+
+        lines = cartItems
+            .Select(x => (x.Product!, x.Quantity))
+            .ToList();
+    }
+
+    foreach (var (product, quantity) in lines)
+    {
+        if (quantity <= 0)
+            return Results.BadRequest("Некорректное количество товара.");
+
+        if (!product.IsAvailable)
+            return Results.BadRequest($"Товар «{product.Name}» снят с продажи.");
+
+        if (product.StockQuantity < quantity)
+        {
+            return Results.BadRequest(
+                $"Недостаточно товара «{product.Name}» на складе. " +
+                $"Доступно: {product.StockQuantity}.");
         }
+    }
+
+    var total = lines.Sum(x => x.Product.Price * x.Quantity);
+    string deliveryType;
+    string deliveryAddress;
+    int? pickupPointId = null;
+
+    if (dto.DeliveryType == "Courier")
+    {
+        if (total <= 600)
+        {
+            return Results.BadRequest(
+                "Курьерская доставка доступна только при сумме более 600 рублей.");
+        }
+
+        if (string.IsNullOrWhiteSpace(dto.DeliveryAddress))
+            return Results.BadRequest("Укажите адрес доставки.");
+
+        deliveryType = "Курьер";
+        deliveryAddress = dto.DeliveryAddress.Trim();
+    }
+    else if (dto.DeliveryType == "PickupPoint")
+    {
+        if (!dto.PickupPointId.HasValue)
+            return Results.BadRequest("Выберите пункт выдачи.");
+
+        var point = await db.PickupPoints.FindAsync(dto.PickupPointId.Value);
+
+        if (point == null || !point.IsActive)
+            return Results.BadRequest("Выбранный ПВЗ недоступен.");
+
+        deliveryType = "Самовывоз";
+        deliveryAddress = $"{point.Name}, {point.Address}";
+        pickupPointId = point.Id;
+    }
+    else
+    {
+        return Results.BadRequest("Неизвестный способ получения.");
     }
 
     var order = new Order
     {
         UserId = userId,
-        TotalSum = totalSum,
-        DeliveryType = dto.DeliveryType == "Courier" ? "Курьер" : "Самовывоз",
-        DeliveryAddress = finalAddress,
-        PickupPointId = dto.PickupPointId,
-        Status = "Processing",
-        Items = itemsToOrder.Select(i => new OrderItem
+        CreatedAt = DateTime.UtcNow,
+        TotalSum = total,
+        DeliveryType = deliveryType,
+        DeliveryAddress = deliveryAddress,
+        PickupPointId = pickupPointId,
+        Status = OrderStatuses.Created,
+        Items = lines.Select(x => new OrderItem
         {
-            ProductId = i.ProductId,
-            Quantity = i.Quantity,
-            PriceAtPurchase = i.Product!.Price
+            ProductId = x.Product.Id,
+            Quantity = x.Quantity,
+            PriceAtPurchase = x.Product.Price
         }).ToList()
     };
+
+    foreach (var (product, quantity) in lines)
+        product.StockQuantity -= quantity;
 
     db.Orders.Add(order);
 
     if (!dto.SingleProductId.HasValue)
-        db.CartItems.RemoveRange(itemsToOrder);
+        db.CartItems.RemoveRange(cartItems);
 
     await db.SaveChangesAsync();
-    return Results.Ok(order);
+    await transaction.CommitAsync();
+
+    return Results.Ok(new
+    {
+        order.Id,
+        order.TotalSum,
+        order.Status
+    });
 }).RequireAuthorization();
 
 app.MapGet("/api/orders/my", async (AppDbContext db, HttpContext ctx) =>
 {
-    int userId = int.Parse(ctx.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
-    var orders = await db.Orders.Include(o => o.Items).ThenInclude(i => i.Product).Where(o => o.UserId == userId).ToListAsync();
+    var userId = GetUserId(ctx.User);
+
+    var orders = await db.Orders
+        .Include(x => x.PickupPoint)
+        .Include(x => x.Items)
+            .ThenInclude(x => x.Product)
+        .Where(x => x.UserId == userId)
+        .AsNoTracking()
+        .ToListAsync();
+
     return Results.Ok(orders);
 }).RequireAuthorization();
 
-app.MapPost("/api/admin/products", async (AppDbContext db, CreateProductDto dto) =>
-{
-    var p = new Product
-    {
-        Name = dto.Name,
-        Description = dto.Description,
-        Price = dto.Price,
-        StockQuantity = dto.StockQuantity,
-        UnitsPerPackage = dto.UnitsPerPackage,
-        CategoryId = dto.CategoryId
-    };
-    db.Products.Add(p);
-    await db.SaveChangesAsync();
-    return Results.Ok(p);
-}).RequireAuthorization(p => p.RequireRole("Admin"));
+// Отзывы.
 
-app.MapGet("/api/admin/orders", async (AppDbContext db) =>
-    Results.Ok(await db.Orders.Include(o => o.Items).ThenInclude(i => i.Product).ToListAsync())
-).RequireAuthorization(p => p.RequireRole("Admin"));
-
-app.MapPatch("/api/admin/orders/{id}/status", async (AppDbContext db, int id, string status) =>
+app.MapGet("/api/products/{productId:int}/reviews", async (
+    AppDbContext db,
+    int productId) =>
 {
-    var order = await db.Orders.FindAsync(id);
-    if (order == null) return Results.NotFound();
-    order.Status = status;
-    await db.SaveChangesAsync();
-    return Results.Ok(order);
-}).RequireAuthorization(p => p.RequireRole("Admin"));
+    var reviews = await db.Reviews
+        .Include(x => x.User)
+        .Where(x => x.ProductId == productId)
+        .OrderByDescending(x => x.CreatedAt)
+        .AsNoTracking()
+        .ToListAsync();
 
-app.MapPost("/api/favorites/{productId}", async (AppDbContext db, HttpContext ctx, int productId) =>
-{
-    int userId = int.Parse(ctx.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
-    if (!await db.Favorites.AnyAsync(f => f.UserId == userId && f.ProductId == productId))
-    {
-        db.Favorites.Add(new Favorite { UserId = userId, ProductId = productId });
-        await db.SaveChangesAsync();
-    }
-    return Results.Ok();
-}).RequireAuthorization();
+    foreach (var review in reviews)
+        review.UserLogin = review.User?.Login ?? "Пользователь";
 
-app.MapGet("/api/favorites", async (AppDbContext db, HttpContext ctx) =>
-{
-    int userId = int.Parse(ctx.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
-    var favorites = await db.Favorites.Include(f => f.Product).Where(f => f.UserId == userId).ToListAsync();
-    return Results.Ok(favorites);
-}).RequireAuthorization();
-
-app.MapDelete("/api/favorites/{productId}", async (AppDbContext db, HttpContext ctx, int productId) =>
-{
-    int userId = int.Parse(ctx.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
-    var fav = await db.Favorites.FirstOrDefaultAsync(f => f.UserId == userId && f.ProductId == productId);
-    if (fav != null)
-    {
-        db.Favorites.Remove(fav);
-        await db.SaveChangesAsync();
-    }
-    return Results.Ok();
-}).RequireAuthorization();
-
-app.MapGet("/api/products/{productId}/reviews", async (AppDbContext db, int productId) =>
-{
-    var reviews = await db.Reviews.Where(r => r.ProductId == productId).OrderByDescending(r => r.CreatedAt).ToListAsync();
     return Results.Ok(reviews);
 });
 
-app.MapPost("/api/reviews", async (AppDbContext db, HttpContext ctx, CreateReviewDto dto) =>
+app.MapPost("/api/reviews", async (
+    AppDbContext db,
+    HttpContext ctx,
+    CreateReviewDto dto) =>
 {
-    int userId = int.Parse(ctx.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
-    string userLogin = ctx.User.FindFirst(System.Security.Claims.ClaimTypes.Name)!.Value;
+    if (dto.Rating is < 1 or > 5)
+        return Results.BadRequest("Оценка должна быть от 1 до 5.");
+
+    if (string.IsNullOrWhiteSpace(dto.Comment))
+        return Results.BadRequest("Введите текст отзыва.");
+
+    if (dto.Comment.Length > 2000)
+        return Results.BadRequest("Отзыв не должен превышать 2000 символов.");
+
+    if (!await db.Products.AnyAsync(x => x.Id == dto.ProductId))
+        return Results.NotFound("Товар не найден.");
+
+    var userId = GetUserId(ctx.User);
+
+    if (await db.Reviews.AnyAsync(x =>
+        x.UserId == userId && x.ProductId == dto.ProductId))
+    {
+        return Results.BadRequest("Вы уже оставили отзыв на этот товар.");
+    }
 
     var review = new Review
     {
         ProductId = dto.ProductId,
         UserId = userId,
-        UserLogin = userLogin,
+        UserLogin = GetLogin(ctx.User),
         Rating = dto.Rating,
-        Comment = dto.Comment,
+        Comment = dto.Comment.Trim(),
         CreatedAt = DateTime.UtcNow
     };
+
     db.Reviews.Add(review);
-
-    var product = await db.Products.FindAsync(dto.ProductId);
-    if (product != null)
-    {
-        var allRatings = await db.Reviews.Where(r => r.ProductId == dto.ProductId).Select(r => r.Rating).ToListAsync();
-        allRatings.Add(dto.Rating);
-        product.AverageRating = Math.Round(allRatings.Average(), 1);
-    }
-
     await db.SaveChangesAsync();
     return Results.Ok(review);
 }).RequireAuthorization();
 
-app.MapDelete("/api/admin/reviews/{id}", async (AppDbContext db, int id) =>
+// Администрирование товаров.
+
+app.MapPost("/api/admin/products", async (
+    AppDbContext db,
+    ProductWriteDto dto) =>
 {
-    var review = await db.Reviews.FindAsync(id);
-    if (review == null) return Results.NotFound();
+    var error = await ValidateProductAsync(db, dto);
+    if (error != null)
+        return Results.BadRequest(error);
 
-    int productId = review.ProductId;
-    db.Reviews.Remove(review);
+    var product = new Product();
+    ApplyProductDto(product, dto);
+
+    db.Products.Add(product);
     await db.SaveChangesAsync();
+    return Results.Ok(product);
+}).RequireAuthorization(x => x.RequireRole("Admin"));
 
-    var product = await db.Products.FindAsync(productId);
-    if (product != null)
+app.MapPut("/api/admin/products/{id:int}", async (
+    AppDbContext db,
+    int id,
+    ProductWriteDto dto) =>
+{
+    var error = await ValidateProductAsync(db, dto);
+    if (error != null)
+        return Results.BadRequest(error);
+
+    var product = await db.Products.FindAsync(id);
+    if (product == null)
+        return Results.NotFound();
+
+    ApplyProductDto(product, dto);
+    await db.SaveChangesAsync();
+    return Results.Ok(product);
+}).RequireAuthorization(x => x.RequireRole("Admin"));
+
+// Администрирование категорий.
+
+app.MapPost("/api/admin/categories", async (
+    AppDbContext db,
+    CategoryWriteDto dto) =>
+{
+    var name = dto.Name?.Trim() ?? string.Empty;
+
+    if (string.IsNullOrWhiteSpace(name))
+        return Results.BadRequest("Введите название категории.");
+
+    if (await db.Categories.AnyAsync(x => x.Name == name))
+        return Results.BadRequest("Такая категория уже существует.");
+
+    var category = new Category { Name = name };
+    db.Categories.Add(category);
+    await db.SaveChangesAsync();
+    return Results.Ok(category);
+}).RequireAuthorization(x => x.RequireRole("Admin"));
+
+app.MapPut("/api/admin/categories/{id:int}", async (
+    AppDbContext db,
+    int id,
+    CategoryWriteDto dto) =>
+{
+    var category = await db.Categories.FindAsync(id);
+    if (category == null)
+        return Results.NotFound();
+
+    var name = dto.Name?.Trim() ?? string.Empty;
+    if (string.IsNullOrWhiteSpace(name))
+        return Results.BadRequest("Введите название категории.");
+
+    if (await db.Categories.AnyAsync(x => x.Id != id && x.Name == name))
+        return Results.BadRequest("Такая категория уже существует.");
+
+    category.Name = name;
+    await db.SaveChangesAsync();
+    return Results.Ok(category);
+}).RequireAuthorization(x => x.RequireRole("Admin"));
+
+// Администрирование ПВЗ.
+
+app.MapPost("/api/admin/pickuppoints", async (
+    AppDbContext db,
+    PickupPointWriteDto dto) =>
+{
+    if (string.IsNullOrWhiteSpace(dto.Name) ||
+        string.IsNullOrWhiteSpace(dto.Address))
     {
-        var remainingRatings = await db.Reviews.Where(r => r.ProductId == productId).Select(r => r.Rating).ToListAsync();
-        product.AverageRating = remainingRatings.Any() ? Math.Round(remainingRatings.Average(), 1) : 0.0;
-        await db.SaveChangesAsync();
+        return Results.BadRequest("Заполните название и адрес ПВЗ.");
     }
 
-    return Results.Ok();
-}).RequireAuthorization(p => p.RequireRole("Admin"));
+    var point = new PickupPoint
+    {
+        Name = dto.Name.Trim(),
+        Address = dto.Address.Trim(),
+        IsActive = dto.IsActive
+    };
 
-app.Run();
+    db.PickupPoints.Add(point);
+    await db.SaveChangesAsync();
+    return Results.Ok(point);
+}).RequireAuthorization(x => x.RequireRole("Admin"));
+
+app.MapPut("/api/admin/pickuppoints/{id:int}", async (
+    AppDbContext db,
+    int id,
+    PickupPointWriteDto dto) =>
+{
+    var point = await db.PickupPoints.FindAsync(id);
+    if (point == null)
+        return Results.NotFound();
+
+    if (string.IsNullOrWhiteSpace(dto.Name) ||
+        string.IsNullOrWhiteSpace(dto.Address))
+    {
+        return Results.BadRequest("Заполните название и адрес ПВЗ.");
+    }
+
+    point.Name = dto.Name.Trim();
+    point.Address = dto.Address.Trim();
+    point.IsActive = dto.IsActive;
+
+    await db.SaveChangesAsync();
+    return Results.Ok(point);
+}).RequireAuthorization(x => x.RequireRole("Admin"));
+
+// Администрирование заказов и отзывов.
+
+app.MapGet("/api/admin/orders", async (AppDbContext db) =>
+{
+    var orders = await db.Orders
+        .Include(x => x.PickupPoint)
+        .Include(x => x.Items)
+            .ThenInclude(x => x.Product)
+        .OrderByDescending(x => x.CreatedAt)
+        .AsNoTracking()
+        .ToListAsync();
+
+    return Results.Ok(orders);
+}).RequireAuthorization(x => x.RequireRole("Admin"));
+
+app.MapPatch("/api/admin/orders/{id:int}/status", async (
+    AppDbContext db,
+    int id,
+    UpdateOrderStatusDto dto) =>
+{
+    if (!OrderStatuses.All.Contains(dto.Status))
+        return Results.BadRequest("Неизвестный статус заказа.");
+
+    var order = await db.Orders.FindAsync(id);
+    if (order == null)
+        return Results.NotFound();
+
+    order.Status = dto.Status;
+    await db.SaveChangesAsync();
+    return Results.Ok(order);
+}).RequireAuthorization(x => x.RequireRole("Admin"));
+
+app.MapDelete("/api/admin/reviews/{id:int}", async (
+    AppDbContext db,
+    int id) =>
+{
+    var review = await db.Reviews.FindAsync(id);
+    if (review == null)
+        return Results.NotFound();
+
+    db.Reviews.Remove(review);
+    await db.SaveChangesAsync();
+    return Results.Ok();
+}).RequireAuthorization(x => x.RequireRole("Admin"));
+
+static int GetUserId(ClaimsPrincipal principal)
+{
+    var value = principal.FindFirstValue(ClaimTypes.NameIdentifier);
+    return int.Parse(value!);
+}
+
+static string GetLogin(ClaimsPrincipal principal)
+{
+    return principal.FindFirstValue(ClaimTypes.Name) ?? "Пользователь";
+}
+
+static async Task<List<Product>> WithRatingsAsync(
+    AppDbContext db,
+    List<Product> products)
+{
+    if (products.Count == 0)
+        return products;
+
+    var ids = products.Select(x => x.Id).ToList();
+
+    var ratings = await db.Reviews
+        .Where(x => ids.Contains(x.ProductId))
+        .GroupBy(x => x.ProductId)
+        .Select(x => new
+        {
+            ProductId = x.Key,
+            Average = x.Average(r => r.Rating)
+        })
+        .ToListAsync();
+
+    foreach (var product in products)
+    {
+        var rating = ratings
+            .FirstOrDefault(x => x.ProductId == product.Id);
+
+        product.AverageRating = rating == null
+            ? 0
+            : Math.Round(rating.Average, 1);
+    }
+
+    return products;
+}
+
+static async Task<string?> ValidateProductAsync(
+    AppDbContext db,
+    ProductWriteDto dto)
+{
+    if (string.IsNullOrWhiteSpace(dto.Name))
+        return "Введите название товара.";
+
+    if (dto.Price < 0)
+        return "Цена не может быть отрицательной.";
+
+    if (dto.StockQuantity < 0)
+        return "Остаток не может быть отрицательным.";
+
+    if (!await db.Categories.AnyAsync(x => x.Id == dto.CategoryId))
+        return "Указанная категория не существует.";
+
+    return null;
+}
+
+static void ApplyProductDto(Product product, ProductWriteDto dto)
+{
+    product.Name = dto.Name.Trim();
+    product.Description = dto.Description?.Trim() ?? string.Empty;
+    product.Price = dto.Price;
+    product.StockQuantity = dto.StockQuantity;
+    product.UnitsPerPackage = string.IsNullOrWhiteSpace(dto.UnitsPerPackage)
+        ? "1 шт."
+        : dto.UnitsPerPackage.Trim();
+    product.ImagePath = string.IsNullOrWhiteSpace(dto.ImagePath)
+        ? "placeholder.png"
+        : dto.ImagePath.Trim();
+    product.IsAvailable = dto.IsAvailable;
+    product.CategoryId = dto.CategoryId;
+}
+
+app.Lifetime.ApplicationStarted.Register(() =>
+{
+    Console.WriteLine("API READY: http://localhost:5100");
+    Console.WriteLine("Swagger: http://localhost:5100/swagger/index.html");
+});
+
+try
+{
+    Console.WriteLine("Starting web host on http://localhost:5100 ...");
+
+    // Явно задаём адрес независимо от профиля запуска Visual Studio.
+    app.Run("http://localhost:5100");
+}
+catch (Exception ex)
+{
+    Console.WriteLine("========== WEB HOST STARTUP ERROR ==========");
+    Console.WriteLine(ex.ToString());
+    Console.WriteLine("============================================");
+    throw;
+}

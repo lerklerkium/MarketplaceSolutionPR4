@@ -16,4 +16,14 @@
     <ProjectReference Include="..\Marketplace.Core\Marketplace.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+	<None Update="Assets\Images\**\*">
+	    <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Folder Include="Assets\Images\" />
+  </ItemGroup>
+
 </Project>

@@ -6,33 +6,82 @@ namespace Marketplace.Wpf;
 
 public partial class CartWindow : Window
 {
-    private List<CartItem> _cartItems = new();
-    private decimal _totalSum = 0;
+    private readonly Product? _singleProduct;
+    private List<CartItem> _items = new();
+    private decimal _totalSum;
 
-    public CartWindow()
+    public CartWindow() : this(null)
     {
-        InitializeComponent();
-        LoadCartData();
     }
 
-    private async void LoadCartData()
+    public CartWindow(Product? singleProduct)
     {
-        _cartItems = await ApiClient.Instance.GetCartAsync() ?? new List<CartItem>();
-        LstCart.ItemsSource = _cartItems;
+        InitializeComponent();
+        _singleProduct = singleProduct;
 
-        _totalSum = _cartItems.Sum(i => (i.Product?.Price ?? 0) * i.Quantity);
-        TxtTotalSum.Text = $"Итого к оплате: {_totalSum:N0} руб.";
+        if (_singleProduct != null)
+            TxtTitle.Text = $"ПОКУПКА: {_singleProduct.Name}";
 
-        var points = await ApiClient.Instance.GetPickupPointsAsync();
-        CmbPickupPoints.ItemsSource = points;
-        if (points?.Count > 0) CmbPickupPoints.SelectedIndex = 0;
+        Loaded += CartWindow_Loaded;
+    }
 
+    private async void CartWindow_Loaded(
+        object sender,
+        RoutedEventArgs e)
+        => await LoadDataAsync();
+
+    private async Task LoadDataAsync()
+    {
+        try
+        {
+            if (_singleProduct != null)
+            {
+                _items = new List<CartItem>
+                {
+                    new()
+                    {
+                        ProductId = _singleProduct.Id,
+                        Product = _singleProduct,
+                        Quantity = 1
+                    }
+                };
+            }
+            else
+            {
+                _items = await ApiClient.Instance.GetCartAsync()
+                    ?? new List<CartItem>();
+            }
+
+            var points = await ApiClient.Instance.GetPickupPointsAsync()
+                ?? new List<PickupPoint>();
+
+            CmbPickupPoints.ItemsSource = points
+                .Where(x => x.IsActive)
+                .ToList();
+
+            CmbPickupPoints.SelectedIndex =
+                CmbPickupPoints.Items.Count > 0 ? 0 : -1;
+
+            RefreshItems();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "Ошибка загрузки корзины");
+        }
+    }
+
+    private void RefreshItems()
+    {
+        DgCart.ItemsSource = null;
+        DgCart.ItemsSource = _items;
+
+        _totalSum = _items.Sum(x => x.LineTotal);
+        TxtTotalSum.Text = $"Итого к оплате: {_totalSum:N2} руб.";
         UpdateDeliveryRules();
     }
 
     private void UpdateDeliveryRules()
     {
-        // если сумма <= 600 руб курьер недоступен
         if (_totalSum <= 600)
         {
             RbCourier.IsEnabled = false;
@@ -46,54 +95,168 @@ public partial class CartWindow : Window
         }
     }
 
-    private void DeliveryType_Changed(object sender, RoutedEventArgs e)
+    private void DeliveryType_Changed(
+        object sender,
+        RoutedEventArgs e)
     {
-        if (CmbPickupPoints == null || TxtAddress == null) return;
+        if (CmbPickupPoints == null || TxtAddress == null)
+            return;
 
-        bool isPickup = RbPickup.IsChecked == true;
-        CmbPickupPoints.IsEnabled = isPickup;
-        TxtAddress.IsEnabled = !isPickup;
+        var pickup = RbPickup.IsChecked == true;
+        CmbPickupPoints.IsEnabled = pickup;
+        TxtAddress.IsEnabled = !pickup;
     }
 
-    private async void BtnRemove_Click(object sender, RoutedEventArgs e)
+    private void DgCart_SelectionChanged(
+        object sender,
+        SelectionChangedEventArgs e)
     {
-        int cartItemId = (int)((FrameworkElement)sender).Tag;
-        await ApiClient.Instance.RemoveFromCartAsync(cartItemId);
-        LoadCartData();
+        if (DgCart.SelectedItem is CartItem item)
+            TxtQuantity.Text = item.Quantity.ToString();
     }
 
-    private async void BtnCheckout_Click(object sender, RoutedEventArgs e)
+    private async void BtnApplyQuantity_Click(
+        object sender,
+        RoutedEventArgs e)
     {
-        if (!_cartItems.Any())
+        if (DgCart.SelectedItem is not CartItem item)
         {
-            MessageBox.Show("Корзина пуста!", "Ошибка", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show("Выберите товар.");
             return;
         }
 
-        string deliveryType = RbPickup.IsChecked == true ? "PickupPoint" : "Courier";
-        string? address = isPickup() ? null : TxtAddress.Text;
-        int? pickupPointId = isPickup() ? (int?)CmbPickupPoints.SelectedValue : null;
-
-        if (!isPickup() && string.IsNullOrWhiteSpace(address))
+        if (!int.TryParse(TxtQuantity.Text, out var quantity) ||
+            quantity <= 0)
         {
-            MessageBox.Show("Укажите адрес доставки!", "Ошибка", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show("Введите целое положительное количество.");
             return;
         }
 
-        var dto = new CreateOrderDto(deliveryType, address, pickupPointId, null);
-        var response = await ApiClient.Instance.CreateOrderAsync(dto);
-
-        if (response.IsSuccessStatusCode)
+        if (item.Product == null ||
+            quantity > item.Product.StockQuantity)
         {
-            MessageBox.Show("Заказ успешно оформлен!", "Успех", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show("Недостаточно товара на складе.");
+            return;
+        }
+
+        try
+        {
+            if (_singleProduct != null)
+            {
+                item.Quantity = quantity;
+                RefreshItems();
+                return;
+            }
+
+            var response =
+                await ApiClient.Instance.UpdateCartQuantityAsync(
+                    item.Id,
+                    quantity);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                MessageBox.Show(
+                    await response.Content.ReadAsStringAsync(),
+                    "Ошибка");
+                return;
+            }
+
+            await LoadDataAsync();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "Ошибка");
+        }
+    }
+
+    private async void BtnRemove_Click(
+        object sender,
+        RoutedEventArgs e)
+    {
+        if (_singleProduct != null)
+        {
             Close();
+            return;
+        }
+
+        if (DgCart.SelectedItem is not CartItem item)
+        {
+            MessageBox.Show("Выберите товар.");
+            return;
+        }
+
+        try
+        {
+            await ApiClient.Instance.RemoveFromCartAsync(item.Id);
+            await LoadDataAsync();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "Ошибка");
+        }
+    }
+
+    private async void BtnCheckout_Click(
+        object sender,
+        RoutedEventArgs e)
+    {
+        if (_items.Count == 0)
+        {
+            MessageBox.Show("Корзина пуста.");
+            return;
+        }
+
+        var pickup = RbPickup.IsChecked == true;
+        string? address = null;
+        int? pickupPointId = null;
+
+        if (pickup)
+        {
+            if (CmbPickupPoints.SelectedItem is not PickupPoint point)
+            {
+                MessageBox.Show("Выберите ПВЗ.");
+                return;
+            }
+
+            pickupPointId = point.Id;
         }
         else
         {
-            string err = await response.Content.ReadAsStringAsync();
-            MessageBox.Show($"Ошибка оформления: {err}", "Ошибка", MessageBoxButton.OK, MessageBoxImage.Error);
+            address = TxtAddress.Text.Trim();
+
+            if (string.IsNullOrWhiteSpace(address))
+            {
+                MessageBox.Show("Укажите адрес доставки.");
+                return;
+            }
         }
 
-        bool isPickup() => RbPickup.IsChecked == true;
+        var dto = new CreateOrderDto(
+            pickup ? "PickupPoint" : "Courier",
+            address,
+            pickupPointId,
+            _singleProduct?.Id,
+            _singleProduct == null ? 1 : _items[0].Quantity);
+
+        try
+        {
+            var response = await ApiClient.Instance.CreateOrderAsync(dto);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                MessageBox.Show(
+                    await response.Content.ReadAsStringAsync(),
+                    "Ошибка оформления");
+                return;
+            }
+
+            MessageBox.Show("Заказ успешно оформлен.");
+            DialogResult = true;
+            Close();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "Ошибка");
+        }
     }
 }

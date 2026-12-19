@@ -6,33 +6,43 @@ namespace Marketplace.Wpf;
 
 public partial class OrderHistoryWindow : Window
 {
-    private List<Order> _allOrders = new();
+    private List<Order> _orders = new();
 
     public OrderHistoryWindow()
     {
         InitializeComponent();
-        LoadOrders();
+        Loaded += OrderHistoryWindow_Loaded;
     }
 
-    private async void LoadOrders()
+    private async void OrderHistoryWindow_Loaded(
+        object sender,
+        RoutedEventArgs e)
     {
-        _allOrders = await ApiClient.Instance.GetMyOrdersAsync() ?? new List<Order>();
-        ApplySort();
+        try
+        {
+            _orders = await ApiClient.Instance.GetMyOrdersAsync()
+                ?? new List<Order>();
+
+            ApplySort();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "Ошибка загрузки заказов");
+        }
     }
 
-    private void CmbSort_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        ApplySort();
-    }
+    private void CmbSort_SelectionChanged(
+        object sender,
+        SelectionChangedEventArgs e)
+        => ApplySort();
 
     private void ApplySort()
     {
-        if (LstOrders == null || CmbSort == null || _allOrders == null)
+        if (LstOrders == null || CmbSort == null)
             return;
 
-        bool isNewest = CmbSort.SelectedIndex == 0;
-        LstOrders.ItemsSource = isNewest
-            ? _allOrders.OrderByDescending(o => o.CreatedAt).ToList()
-            : _allOrders.OrderBy(o => o.CreatedAt).ToList();
+        LstOrders.ItemsSource = CmbSort.SelectedIndex == 0
+            ? _orders.OrderByDescending(x => x.CreatedAt).ToList()
+            : _orders.OrderBy(x => x.CreatedAt).ToList();
     }
 }

@@ -11,39 +11,107 @@ public partial class ReviewsWindow : Window
     public ReviewsWindow(int productId, string productName)
     {
         InitializeComponent();
+
         _productId = productId;
         TxtTitle.Text = $"Отзывы: {productName}";
 
-        PnlAddReview.Visibility = ApiClient.Instance.UserRole == "Guest"
-            ? Visibility.Collapsed
-            : Visibility.Visible;
+        PnlAddReview.Visibility =
+            ApiClient.Instance.UserRole == "Guest"
+                ? Visibility.Collapsed
+                : Visibility.Visible;
 
-        LoadReviews();
+        BtnDeleteReviewAdmin.Visibility =
+            ApiClient.Instance.UserRole == "Admin"
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+
+        Loaded += ReviewsWindow_Loaded;
     }
 
-    private async void LoadReviews()
+    private async void ReviewsWindow_Loaded(
+        object sender,
+        RoutedEventArgs e)
+        => await LoadReviewsAsync();
+
+    private async Task LoadReviewsAsync()
     {
-        var reviews = await ApiClient.Instance.GetReviewsAsync(_productId);
-        LstReviews.ItemsSource = reviews;
+        try
+        {
+            LstReviews.ItemsSource =
+                await ApiClient.Instance.GetReviewsAsync(_productId)
+                ?? new List<Review>();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "Ошибка загрузки отзывов");
+        }
     }
 
-    private async void BtnSubmitReview_Click(object sender, RoutedEventArgs e)
+    private async void BtnSubmitReview_Click(
+        object sender,
+        RoutedEventArgs e)
     {
         if (string.IsNullOrWhiteSpace(TxtReviewComment.Text))
         {
-            MessageBox.Show("Введите текст отзыва!", "Внимание", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show("Введите текст отзыва.");
             return;
         }
 
-        int rating = int.Parse(((ComboBoxItem)CmbRating.SelectedItem).Content.ToString()!);
-        var dto = new CreateReviewDto(_productId, rating, TxtReviewComment.Text);
+        var rating = int.Parse(
+            ((ComboBoxItem)CmbRating.SelectedItem).Content.ToString()!);
 
-        bool success = await ApiClient.Instance.AddReviewAsync(dto);
-        if (success)
+        try
         {
-            MessageBox.Show("Спасибо за отзыв!", "Успех", MessageBoxButton.OK, MessageBoxImage.Information);
+            var response = await ApiClient.Instance.AddReviewAsync(
+                new CreateReviewDto(
+                    _productId,
+                    rating,
+                    TxtReviewComment.Text));
+
+            if (!response.IsSuccessStatusCode)
+            {
+                MessageBox.Show(
+                    await response.Content.ReadAsStringAsync(),
+                    "Ошибка");
+                return;
+            }
+
             TxtReviewComment.Clear();
-            LoadReviews();
+            await LoadReviewsAsync();
+            MessageBox.Show("Отзыв сохранён.");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "Ошибка");
+        }
+    }
+
+    private async void BtnDeleteReviewAdmin_Click(
+        object sender,
+        RoutedEventArgs e)
+    {
+        if (LstReviews.SelectedItem is not Review review)
+        {
+            MessageBox.Show("Выберите отзыв.");
+            return;
+        }
+
+        if (MessageBox.Show(
+                "Удалить выбранный отзыв?",
+                "Подтверждение",
+                MessageBoxButton.YesNo) != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        try
+        {
+            if (await ApiClient.Instance.DeleteReviewAdminAsync(review.Id))
+                await LoadReviewsAsync();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "Ошибка");
         }
     }
 }

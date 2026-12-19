@@ -9,29 +9,57 @@ public partial class LoginWindow : Window
         InitializeComponent();
     }
 
-    private async void BtnSubmit_Click(object sender, RoutedEventArgs e)
+    private async void BtnSubmit_Click(
+        object sender,
+        RoutedEventArgs e)
     {
         TxtError.Visibility = Visibility.Collapsed;
 
-        if (string.IsNullOrWhiteSpace(TxtLogin.Text) || string.IsNullOrWhiteSpace(TxtPassword.Password))
+        if (string.IsNullOrWhiteSpace(TxtLogin.Text) ||
+            string.IsNullOrWhiteSpace(TxtPassword.Password))
         {
-            TxtError.Text = "Заполните все поля!";
-            TxtError.Visibility = Visibility.Visible;
+            ShowError("Заполните логин и пароль.");
             return;
         }
 
-        var authResult = await ApiClient.Instance.LoginAsync(TxtLogin.Text, TxtPassword.Password);
-
-        if (authResult != null)
+        try
         {
-            ApiClient.Instance.SetAuth(authResult);
+            var auth = await ApiClient.Instance.LoginAsync(
+                TxtLogin.Text.Trim(),
+                TxtPassword.Password);
+
+            if (auth == null)
+            {
+                ShowError("Неверный логин или пароль.");
+                return;
+            }
+
+            ApiClient.Instance.SetAuth(auth);
             DialogResult = true;
             Close();
         }
-        else
+        catch (Exception ex)
         {
-            TxtError.Text = "Неверный логин или пароль!";
-            TxtError.Visibility = Visibility.Visible;
+            ShowError("Не удалось подключиться к API. " + ex.Message);
         }
+    }
+
+    private void BtnRegister_Click(
+        object sender,
+        RoutedEventArgs e)
+    {
+        var window = new RegisterWindow { Owner = this };
+
+        if (window.ShowDialog() == true)
+        {
+            TxtLogin.Text = window.RegisteredLogin;
+            TxtPassword.Focus();
+        }
+    }
+
+    private void ShowError(string message)
+    {
+        TxtError.Text = message;
+        TxtError.Visibility = Visibility.Visible;
     }
 }
