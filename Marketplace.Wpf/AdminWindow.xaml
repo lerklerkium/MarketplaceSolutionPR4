@@ -226,22 +226,53 @@
 
 					<DataGrid.RowDetailsTemplate>
 						<DataTemplate>
-							<ItemsControl ItemsSource="{Binding Items}"
-                                          Margin="15">
-								<ItemsControl.ItemTemplate>
-									<DataTemplate>
-										<TextBlock FontWeight="SemiBold">
-											<Run Text="{Binding Product.Name}"/>
-											<Run Text=" — количество:"/>
-											<Run Text="{Binding Quantity}"/>
-											<Run Text=", цена покупки:"/>
-											<Run Text="{Binding PriceAtPurchase}"/>
-											<Run Text=", сумма:"/>
-											<Run Text="{Binding LineTotal}"/>
-										</TextBlock>
-									</DataTemplate>
-								</ItemsControl.ItemTemplate>
-							</ItemsControl>
+							<Border Margin="10"
+									Padding="10"
+									Background="#F5F5F5"
+									BorderBrush="#CCCCCC"
+									BorderThickness="1">
+								<StackPanel>
+									<TextBlock Text="Состав заказа:"
+											   FontWeight="Bold"
+											   Margin="0,0,0,6"/>
+
+									<ItemsControl ItemsSource="{Binding Items, Mode=OneWay}">
+										<ItemsControl.ItemTemplate>
+											<DataTemplate>
+												<Grid Margin="0,3">
+													<Grid.ColumnDefinitions>
+														<ColumnDefinition Width="*"/>
+														<ColumnDefinition Width="110"/>
+														<ColumnDefinition Width="150"/>
+														<ColumnDefinition Width="150"/>
+													</Grid.ColumnDefinitions>
+
+													<TextBlock Grid.Column="0"
+															   Text="{Binding Product.Name, Mode=OneWay}"
+															   TextWrapping="Wrap"
+															   Margin="0,0,10,0"/>
+
+													<TextBlock Grid.Column="1"
+															   Text="{Binding Quantity,
+                                               Mode=OneWay,
+                                               StringFormat='{}{0} шт.'}"/>
+
+													<TextBlock Grid.Column="2"
+															   Text="{Binding PriceAtPurchase,
+                                               Mode=OneWay,
+                                               StringFormat='{}{0:N2} руб.'}"/>
+
+													<TextBlock Grid.Column="3"
+															   Text="{Binding LineTotal,
+                                               Mode=OneWay,
+                                               StringFormat='{}{0:N2} руб.'}"
+															   FontWeight="SemiBold"/>
+												</Grid>
+											</DataTemplate>
+										</ItemsControl.ItemTemplate>
+									</ItemsControl>
+								</StackPanel>
+							</Border>
 						</DataTemplate>
 					</DataGrid.RowDetailsTemplate>
 				</DataGrid>
